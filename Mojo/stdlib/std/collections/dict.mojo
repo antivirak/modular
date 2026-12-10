@@ -56,8 +56,8 @@ from std.memory import alloc, dealloc, unsafe_memset
 from std.memory.alloc import Layout
 
 from ._swisstable import (
-    CTRL_DELETED,
-    INITIAL_CAPACITY,
+    ctrl_deleted,
+    initial_capacity,
     SwissTable,
     SwissTableEntry,
     h2,
@@ -215,7 +215,7 @@ struct _DictEntryIter[
                 self.index -= 1
 
             var slot = Int(self.src[]._order[idx])
-            if is_occupied(self.src[]._table._ctrl[unsafe_offset=slot]):
+            if is_occupied(self.src[]._table._ctrl.unsafe_offset(slot)[]):
                 self.seen += 1
                 return (
                     (self.src[]._table._slots.unsafe_offset(slot))
@@ -277,11 +277,11 @@ struct _TakeDictEntryIter[
             var slot = Int(self.src[]._order[self.index])
             self.index += 1
 
-            if is_occupied(self.src[]._table._ctrl[unsafe_offset=slot]):
+            if is_occupied(self.src[]._table._ctrl.unsafe_offset(slot)[]):
                 var entry = (
                     self.src[]._table._slots.unsafe_offset(slot)
                 ).unsafe_take_pointee()
-                self.src[]._table.set_ctrl(slot, CTRL_DELETED)
+                self.src[]._table.set_ctrl(slot, ctrl_deleted)
                 self.src[]._table._len -= 1
                 return entry^
 
@@ -321,11 +321,11 @@ struct _DictEntryIterOwned[
             var slot = Int(self._dict._order[self._index])
             self._index += 1
 
-            if is_occupied(self._dict._table._ctrl[unsafe_offset=slot]):
+            if is_occupied(self._dict._table._ctrl.unsafe_offset(slot)[]):
                 var entry = (
                     self._dict._table._slots.unsafe_offset(slot)
                 ).unsafe_take_pointee()
-                self._dict._table.set_ctrl(slot, CTRL_DELETED)
+                self._dict._table.set_ctrl(slot, ctrl_deleted)
                 self._dict._table._len -= 1
                 return entry^
 
@@ -1173,7 +1173,10 @@ struct Dict[
             var found, slot_idx = other._table.find_slot(entry._hash, entry.key)
             if not found:
                 return False
-            if entry.value != other._table._slots[unsafe_offset=slot_idx].value:
+            if (
+                entry.value
+                != other._table._slots.unsafe_offset(slot_idx)[].value
+            ):
                 return False
 
         return True
@@ -1331,7 +1334,7 @@ struct Dict[
 
         if found:
             assert is_occupied(
-                self._table._ctrl[unsafe_offset=slot_idx]
+                self._table._ctrl.unsafe_offset(slot_idx)[]
             ), "_find_slot returned found=True but ctrl byte is not occupied"
             return Pointer(
                 to=(self._table._slots.unsafe_offset(slot_idx))[].value
@@ -1364,7 +1367,7 @@ struct Dict[
         var found, slot_idx = self._table.find_slot_matching(hash, key_matches)
 
         if found:
-            assert is_occupied(self._table._ctrl[unsafe_offset=slot_idx]), (
+            assert is_occupied(self._table._ctrl.unsafe_offset(slot_idx)[]), (
                 "find_slot_matching returned found=True but ctrl byte is not"
                 " occupied"
             )
@@ -1485,12 +1488,12 @@ struct Dict[
         if not found:
             return default^
         assert is_occupied(
-            self._table._ctrl[unsafe_offset=slot_idx]
+            self._table._ctrl.unsafe_offset(slot_idx)[]
         ), "find_slot returned found=True but ctrl byte is not occupied"
         var entry = (
             self._table._slots.unsafe_offset(slot_idx)
         ).unsafe_take_pointee()
-        self._table.set_ctrl(slot_idx, CTRL_DELETED)
+        self._table.set_ctrl(slot_idx, ctrl_deleted)
         self._table._len -= 1
         return entry^.reap_value()
 
@@ -1532,12 +1535,12 @@ struct Dict[
 
         if found:
             assert is_occupied(
-                self._table._ctrl[unsafe_offset=slot_idx]
+                self._table._ctrl.unsafe_offset(slot_idx)[]
             ), "_find_slot returned found=True but ctrl byte is not occupied"
             var entry = (
                 self._table._slots.unsafe_offset(slot_idx)
             ).unsafe_take_pointee()
-            self._table.set_ctrl(slot_idx, CTRL_DELETED)
+            self._table.set_ctrl(slot_idx, ctrl_deleted)
             self._table._len -= 1
             return entry^.reap_value()
         raise DictKeyError[Self.K]()
@@ -1576,11 +1579,11 @@ struct Dict[
         var i = len(self._order) - 1
         while i >= 0:
             var slot = Int(self._order[i])
-            if is_occupied(self._table._ctrl[unsafe_offset=slot]):
+            if is_occupied(self._table._ctrl.unsafe_offset(slot)[]):
                 var entry = (
                     self._table._slots.unsafe_offset(slot)
                 ).unsafe_take_pointee()
-                self._table.set_ctrl(slot, CTRL_DELETED)
+                self._table.set_ctrl(slot, ctrl_deleted)
                 self._table._len -= 1
                 # Every `_order` entry from `i` up refers to a slot that is now
                 # unoccupied, so drop them. Without this a destructive drain
@@ -1863,7 +1866,7 @@ struct Dict[
         var kept = 0
         for i in range(len(self._order)):
             var slot_idx = Int(self._order.unsafe_get(i))
-            if not is_occupied(self._table._ctrl[unsafe_offset=slot_idx]):
+            if not is_occupied(self._table._ctrl.unsafe_offset(slot_idx)[]):
                 continue
             var slot = self._table._slots.unsafe_offset(slot_idx)
             if predicate(slot[].key, slot[].value):
@@ -1871,21 +1874,21 @@ struct Dict[
                 kept += 1
             else:
                 slot.unsafe_deinit_pointee()
-                self._table.set_ctrl(slot_idx, CTRL_DELETED)
+                self._table.set_ctrl(slot_idx, ctrl_deleted)
                 self._table._len -= 1
         self._order.shrink(kept)
 
     @__unsafe_nested_origins_read_only
     @inline(.always)
-    def get_or_insert(
+    def setdefault(
         mut self, var key: Self.K, var default: Self.V
     ) -> ref[
         origin_of(self)._get_owned_interior["value"]
     ] Self.V where conforms_to(Self.K, Deinitable) and conforms_to(
         Self.V, Deinitable
     ):
-        """Returns the value for a key, inserting a default first if the key is
-        absent.
+        """Get a value from the dictionary by key, or set it to a default if it
+        doesn't exist.
 
         Args:
             key: The key to search for in the dictionary.
@@ -1901,10 +1904,10 @@ struct Dict[
         ```mojo
         var my_dict = Dict[String, Int]()
         my_dict["a"] = 1
-        var value1 = my_dict.get_or_insert("a", 99)
+        var value1 = my_dict.setdefault("a", 99)
         print(value1)  # => 1
 
-        var value2 = my_dict.get_or_insert("b", 99)
+        var value2 = my_dict.setdefault("b", 99)
         print(value2)  # => 99
         print(my_dict)  # => {"a": 1, "b": 99}
         ```
@@ -1921,33 +1924,11 @@ struct Dict[
             self._table._growth_left -= 1
         else:
             assert is_occupied(
-                self._table._ctrl[unsafe_offset=slot_idx]
+                self._table._ctrl.unsafe_offset(slot_idx)[]
             ), "_find_slot returned found=True but ctrl byte is not occupied"
         return Pointer(
             to=(self._table._slots.unsafe_offset(slot_idx))[].value
         )._get_ref_with_unsafe_interior_origin["value", origin_of(self)]()
-
-    @deprecated(use=get_or_insert)
-    @__unsafe_nested_origins_read_only
-    @inline(.always)
-    def setdefault(
-        mut self, var key: Self.K, var default: Self.V
-    ) -> ref[
-        origin_of(self)._get_owned_interior["value"]
-    ] Self.V where conforms_to(Self.K, Deinitable) and conforms_to(
-        Self.V, Deinitable
-    ):
-        """Deprecated: use `get_or_insert()` instead.
-
-        Args:
-            key: The key to search for in the dictionary.
-            default: The default value to set if the key is not present.
-
-        Returns:
-            The value associated with the key, or the default value if it wasn't
-            present.
-        """
-        return self.get_or_insert(key^, default^)
 
     # ===-------------------------------------------------------------------===#
     # Internal methods
@@ -2024,7 +2005,7 @@ struct Dict[
         """Ensures the table has room for one more insertion.
 
         Handles three cases:
-        - Lazy state (`_capacity == 0`): allocates `INITIAL_CAPACITY` slots
+        - Lazy state (`_capacity == 0`): allocates `initial_capacity` slots
           and initializes `_order`.
         - Sparse occupancy with exhausted growth: rehashes in-place to
           reclaim tombstones without growing the buffer.
@@ -2052,10 +2033,10 @@ struct Dict[
     def _grow_slow(mut self):
         """Grows or rehashes the table. See `_ensure_capacity`."""
         # First allocation from the lazy empty state: no entries to rehash and
-        # no `_order` to rebuild. Allocate INITIAL_CAPACITY directly.
+        # no `_order` to rebuild. Allocate initial_capacity directly.
         if self._table._capacity == 0:
             # `resize` returns the relocations list; empty here since _len == 0.
-            _ = self._table.resize(INITIAL_CAPACITY)
+            _ = self._table.resize(initial_capacity)
             self._order = List[Int32](capacity=self._table._capacity * 7 // 8)
             return
 
@@ -2106,7 +2087,7 @@ struct Dict[
         var compacted = List[Int32](capacity=self._table._len)
         for j in range(len(self._order)):
             var slot = Int(self._order[j])
-            if is_occupied(self._table._ctrl[unsafe_offset=slot]):
+            if is_occupied(self._table._ctrl.unsafe_offset(slot)[]):
                 compacted.append(self._order[j])
         self._order = compacted^
 
@@ -2116,7 +2097,7 @@ struct Dict[
 
         # Update _order with new slot indices
         for j in range(len(self._order)):
-            self._order[j] = slot_map[unsafe_offset=Int(self._order[j])]
+            self._order[j] = slot_map.unsafe_offset(Int(self._order[j]))[]
 
         assert (
             len(self._order) == self._table._len
@@ -2131,7 +2112,7 @@ struct Dict[
         var new_order = List[Int32](capacity=self._table._len)
         for i in range(len(self._order)):
             var slot = Int(self._order[i])
-            if is_occupied(self._table._ctrl[unsafe_offset=slot]):
+            if is_occupied(self._table._ctrl.unsafe_offset(slot)[]):
                 new_order.append(self._order[i])
         self._order = new_order^
 
@@ -2246,9 +2227,7 @@ struct StringDict[V: Movable](
 
         return self._dict._find_ref_matching(
             hash[DefaultComptimeHasher](key),
-            lambda (stored_key: Self.key_type) {imm key} -> Bool: (
-                stored_key == key
-            ),
+            lambda stored_key {imm key}: (stored_key == key),
         )
 
     @__unsafe_nested_origins_read_only
